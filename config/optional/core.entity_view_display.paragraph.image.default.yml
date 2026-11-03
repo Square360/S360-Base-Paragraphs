@@ -2,6 +2,7 @@ langcode: en
 status: true
 dependencies:
   config:
+    - field.field.paragraph.image.field_aspect_ratio
     - field.field.paragraph.image.field_erm_image
     - paragraphs.paragraphs_type.image
 id: paragraph.image.default
@@ -18,4 +19,5 @@ content:
     third_party_settings: {  }
     weight: 0
     region: content
-hidden: {  }
+hidden:
+  field_aspect_ratio: true

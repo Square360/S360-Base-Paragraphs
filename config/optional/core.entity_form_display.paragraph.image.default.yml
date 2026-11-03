@@ -2,6 +2,7 @@ langcode: en
 status: true
 dependencies:
   config:
+    - field.field.paragraph.image.field_aspect_ratio
     - field.field.paragraph.image.field_erm_image
     - paragraphs.paragraphs_type.image
   module:
@@ -12,6 +13,12 @@ targetEntityType: paragraph
 bundle: image
 mode: default
 content:
+  field_aspect_ratio:
+    type: options_select
+    weight: 3
+    region: content
+    settings: {  }
+    third_party_settings: {  }
   field_erm_image:
     type: media_library_widget
     weight: 1

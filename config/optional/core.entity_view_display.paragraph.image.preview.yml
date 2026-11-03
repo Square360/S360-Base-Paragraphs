@@ -3,13 +3,24 @@ status: true
 dependencies:
   config:
     - core.entity_view_mode.paragraph.preview
+    - field.field.paragraph.image.field_aspect_ratio
     - field.field.paragraph.image.field_erm_image
     - paragraphs.paragraphs_type.image
+  module:
+    - media
+    - options
 id: paragraph.image.preview
 targetEntityType: paragraph
 bundle: image
 mode: preview
 content:
+  field_aspect_ratio:
+    type: list_default
+    label: inline
+    settings: {  }
+    third_party_settings: {  }
+    weight: 0
+    region: content
   field_erm_image:
     type: entity_reference_entity_view
     label: hidden
