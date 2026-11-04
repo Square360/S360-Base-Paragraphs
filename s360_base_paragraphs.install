@@ -13,10 +13,21 @@
  *   form/view displays of the paragraph getting the new field. Missing items
  *   are created. Displays are merged: new components and field groups from
  *   the shipped file are added without touching the site's existing or
- *   hidden ones. Anything else that differs is queued, and the update message
- *   tells the user to run `drush s360:config-updates`, which shows a diff and
- *   asks before overwriting. Items may be keyed to manual instructions, shown
- *   if the user declines the overwrite.
+ *   hidden ones. Anything still different (e.g. a changed setting) is queued,
+ *   and the update message tells the user to run `drush s360:config-updates`
+ *   to pick changes to apply. Items may be keyed to manual instructions,
+ *   shown if the user declines.
+ *
+ * Either list may be empty. For an update that only changes settings, pass
+ * just the second list:
+ *
+ * @code
+ * function s360_base_paragraphs_update_1100_#(): string {
+ *   return \Drupal::service('s360_base_paragraphs.helper')->importConfig(review: [
+ *     'core.entity_view_display.paragraph.image.default',
+ *   ]);
+ * }
+ * @endcode
  *
  * List config in dependency order. Failures are reported in the update
  * message but never fail the update. Example:
@@ -39,6 +50,9 @@
 
 declare(strict_types=1);
 
+use Drupal\Core\Entity\Display\EntityViewDisplayInterface;
+use Drupal\field\FieldConfigInterface;
+
 /**
  * Regenerate paragraph type icons whose files are missing from disk.
  */
@@ -54,9 +68,74 @@ function s360_base_paragraphs_update_11001(): string {
 }
 
 /**
- * Add the aspect ratio field to the Image paragraph.
+ * Remove the deleted s360_base_paragraphs_placeable_node_field submodule.
  */
 function s360_base_paragraphs_update_11002(): string {
+  $old = 's360_base_paragraphs_placeable_node_field';
+  $new = 's360_placeable_node_field';
+  $messages = [];
+
+  if (\Drupal::config('core.extension')->get('module.' . $old) === NULL) {
+    return sprintf('%s is not installed; nothing to do.', $old);
+  }
+
+  // Sites that never ran the old module's update_9001 still use its third
+  // party settings and formatter; move them to the replacement module first.
+  try {
+    $entity_type_manager = \Drupal::entityTypeManager();
+
+    /** @var \Drupal\field\FieldConfigInterface[] $fields */
+    $fields = array_filter(
+      $entity_type_manager->getStorage('field_config')->loadMultiple(),
+      static fn (FieldConfigInterface $field): bool => $field->getThirdPartySettings($old) !== [],
+    );
+
+    /** @var \Drupal\Core\Entity\Display\EntityViewDisplayInterface[] $displays */
+    $displays = array_filter(
+      $entity_type_manager->getStorage('entity_view_display')->loadMultiple(),
+      static fn (EntityViewDisplayInterface $display): bool => in_array($old . '_rendered', array_column($display->getComponents(), 'type'), TRUE),
+    );
+
+    if ($fields || $displays) {
+      \Drupal::service('module_installer')->install([$new]);
+
+      foreach ($fields as $field) {
+        foreach ($field->getThirdPartySettings($old) as $key => $value) {
+          $field->setThirdPartySetting($new, $key, $value);
+          $field->unsetThirdPartySetting($old, $key);
+        }
+        $field->save();
+      }
+
+      foreach ($displays as $display) {
+        foreach ($display->getComponents() as $name => $component) {
+          if (($component['type'] ?? NULL) === $old . '_rendered') {
+            $display->setComponent($name, ['type' => $new . '_rendered'] + $component);
+          }
+        }
+        $display->save();
+      }
+
+      $messages[] = sprintf('Enabled %s and migrated %d field(s) and %d display(s) to it.', $new, count($fields), count($displays));
+    }
+  }
+  catch (\Throwable $e) {
+    \Drupal::logger('s360_base_paragraphs')->error('Failed to migrate @old settings: @message', [
+      '@old' => $old,
+      '@message' => $e->getMessage(),
+    ]);
+    $messages[] = sprintf('FAILED to migrate %s settings to %s: %s.', $old, $new, $e->getMessage());
+  }
+
+  $messages[] = \Drupal::service('s360_base_paragraphs.helper')->uninstallMissingModule($old);
+
+  return implode(' ', $messages);
+}
+
+/**
+ * Add the aspect ratio field to the Image paragraph.
+ */
+function s360_base_paragraphs_update_11003(): string {
   return \Drupal::service('s360_base_paragraphs.helper')->importConfig(
     [
       'field.storage.paragraph.field_aspect_ratio',
