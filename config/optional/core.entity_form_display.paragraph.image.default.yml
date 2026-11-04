@@ -3,6 +3,7 @@ status: true
 dependencies:
   config:
     - field.field.paragraph.image.field_aspect_ratio
+    - field.field.paragraph.image.field_caption
     - field.field.paragraph.image.field_erm_image
     - paragraphs.paragraphs_type.image
   module:
@@ -15,23 +16,31 @@ mode: default
 content:
   field_aspect_ratio:
     type: options_select
-    weight: 3
+    weight: 1
     region: content
     settings: {  }
     third_party_settings: {  }
+  field_caption:
+    type: string_textfield
+    weight: 2
+    region: content
+    settings:
+      size: 60
+      placeholder: ''
+    third_party_settings: {  }
   field_erm_image:
     type: media_library_widget
-    weight: 1
+    weight: 0
     region: content
     settings:
       media_types: {  }
     third_party_settings:
       media_library_edit:
-        show_edit: '1'
+        show_edit: true
         edit_form_mode: media_library
   status:
     type: boolean_checkbox
-    weight: 2
+    weight: 3
     region: content
     settings:
       display_label: true

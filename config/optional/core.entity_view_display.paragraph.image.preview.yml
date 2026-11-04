@@ -4,10 +4,10 @@ dependencies:
   config:
     - core.entity_view_mode.paragraph.preview
     - field.field.paragraph.image.field_aspect_ratio
+    - field.field.paragraph.image.field_caption
     - field.field.paragraph.image.field_erm_image
     - paragraphs.paragraphs_type.image
   module:
-    - media
     - options
 id: paragraph.image.preview
 targetEntityType: paragraph
@@ -19,7 +19,15 @@ content:
     label: inline
     settings: {  }
     third_party_settings: {  }
-    weight: 0
+    weight: 1
+    region: content
+  field_caption:
+    type: string
+    label: inline
+    settings:
+      link_to_entity: false
+    third_party_settings: {  }
+    weight: 2
     region: content
   field_erm_image:
     type: entity_reference_entity_view
