@@ -6,6 +6,7 @@ namespace Drupal\s360_base_paragraphs;
 
 use Drupal\Component\Diff\Diff;
 use Drupal\Component\Plugin\PluginManagerInterface;
+use Drupal\Component\Utility\NestedArray;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Config\Entity\ConfigEntityStorageInterface;
 use Drupal\Core\Config\ConfigManagerInterface;
@@ -15,9 +16,11 @@ use Drupal\Core\Config\StorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Extension\ModuleExtensionList;
 use Drupal\Core\Extension\ModuleHandlerInterface;
+use Drupal\Core\KeyValueStore\KeyValueFactoryInterface;
 use Drupal\Core\Routing\RouteMatchInterface;
 use Drupal\Core\Serialization\Yaml;
 use Drupal\Core\State\StateInterface;
+use Drupal\Core\Update\UpdateHookRegistry;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -48,6 +51,10 @@ final class S360BaseParagraphsHelper {
    *   The field widget plugin manager.
    * @param \Drupal\Component\Plugin\PluginManagerInterface $formatterPluginManager
    *   The field formatter plugin manager.
+   * @param \Drupal\Core\KeyValueStore\KeyValueFactoryInterface $keyValueFactory
+   *   The key value factory.
+   * @param \Drupal\Core\Update\UpdateHookRegistry $updateHookRegistry
+   *   The update hook registry.
    */
   public function __construct(
     private readonly RouteMatchInterface $routeMatch,
@@ -60,6 +67,8 @@ final class S360BaseParagraphsHelper {
     private readonly StateInterface $state,
     private readonly PluginManagerInterface $widgetPluginManager,
     private readonly PluginManagerInterface $formatterPluginManager,
+    private readonly KeyValueFactoryInterface $keyValueFactory,
+    private readonly UpdateHookRegistry $updateHookRegistry,
   ) {}
 
   /**
@@ -116,10 +125,13 @@ final class S360BaseParagraphsHelper {
    *     nor hidden are added, and new items are placed in their shipped field
    *     group. Existing components, hidden components and groups keep the
    *     site's settings.
-   *   - Anything else, or a display where the merge has nothing to add (e.g.
-   *     the shipped file changed an existing component's settings), is queued
-   *     for review with `drush s360:config-updates`, which shows a diff and
-   *     asks before overwriting.
+   *   - Anything still different afterwards (e.g. a changed setting on an
+   *     existing component, or any non-display config) is queued for review
+   *     with `drush s360:config-updates`, where individual changes can be
+   *     picked, everything overwritten, or the update declined.
+   *
+   * Either list may be empty. To only ship a changed setting, pass just
+   * $review, e.g. importConfig(review: ['core.entity_view_display.…']).
    *
    * Both lists are processed in order (all of $config, then $review), so list
    * dependencies (e.g. field storage before field) first. This never throws;
@@ -141,6 +153,7 @@ final class S360BaseParagraphsHelper {
    *
    * @param string[] $config
    *   Config names (file names without .yml) to create if missing.
+   *   Optional.
    * @param array<int|string, string> $review
    *   Config names to update, optionally keyed by name with manual
    *   instructions as the value.
@@ -150,7 +163,7 @@ final class S360BaseParagraphsHelper {
    * @return string
    *   A summary suitable as the return value of hook_update_N().
    */
-  public function importConfig(array $config, array $review = [], string $module = 's360_base_paragraphs'): string {
+  public function importConfig(array $config = [], array $review = [], string $module = 's360_base_paragraphs'): string {
     $imported = [];
     $merged = [];
     $skipped = [];
@@ -177,7 +190,9 @@ final class S360BaseParagraphsHelper {
           if ($added) {
             $merged[] = sprintf('%s (added %s)', $name, implode(', ', $added));
           }
-          else {
+          // Anything the merge could not add (e.g. a changed setting) is left
+          // for review.
+          if (!$this->configMatchesShipped($name, $module)) {
             $this->queueConfigUpdate($name, $module, $instructions);
             $queued[] = $name;
           }
@@ -216,6 +231,114 @@ final class S360BaseParagraphsHelper {
     }
 
     return $summary ? implode(' ', $summary) : 'No config to import.';
+  }
+
+  /**
+   * Removes a module whose code no longer exists from the database.
+   *
+   * Core's module installer cannot uninstall a module whose files are gone,
+   * so this does the relevant parts by hand:
+   *
+   * - Config entities that depend on the module are re-saved so their
+   *   dependencies are recalculated (stale references are dropped), and the
+   *   module is removed from enforced dependencies. Nothing is deleted; any
+   *   entity still depending on the module afterwards is reported.
+   * - Simple config owned by the module (e.g. MODULE.settings) is deleted.
+   * - The module is removed from core.extension, and its schema version and
+   *   post-update records are deleted.
+   *
+   * Migrate anything the site still needs from the module (e.g. third party
+   * settings or plugins) before calling this. This never throws; failures
+   * are logged and reported in the returned message.
+   *
+   * @param string $module
+   *   The machine name of the missing module.
+   *
+   * @return string
+   *   A summary suitable as the return value of hook_update_N().
+   */
+  public function uninstallMissingModule(string $module): string {
+    try {
+      $extension = $this->configFactory->getEditable('core.extension');
+      if ($extension->get('module.' . $module) === NULL) {
+        return sprintf('%s is not installed; nothing to do.', $module);
+      }
+      if ($this->moduleExtensionList->exists($module)) {
+        return sprintf('%s still exists in the codebase; uninstall it normally (drush pm:uninstall %s).', $module, $module);
+      }
+
+      $resaved = [];
+      $still_depends = [];
+      $failed = [];
+      foreach ($this->configManager->findConfigEntityDependenciesAsEntities('module', [$module]) as $entity) {
+        $config_name = $entity->getConfigDependencyName();
+        $dependencies = $entity->get('dependencies') ?? [];
+        if (!in_array($module, $dependencies['module'] ?? [], TRUE) && !in_array($module, $dependencies['enforced']['module'] ?? [], TRUE)) {
+          // Only indirectly dependent; nothing to fix.
+          continue;
+        }
+        try {
+          if (isset($dependencies['enforced']['module'])) {
+            $dependencies['enforced']['module'] = array_values(array_diff($dependencies['enforced']['module'], [$module]));
+            $dependencies['enforced'] = array_filter($dependencies['enforced']);
+            $dependencies = array_filter($dependencies);
+            $entity->set('dependencies', $dependencies);
+          }
+          $entity->save();
+
+          if (in_array($module, $entity->getDependencies()['module'] ?? [], TRUE)) {
+            $still_depends[] = $config_name;
+          }
+          else {
+            $resaved[] = $config_name;
+          }
+        }
+        catch (\Throwable $e) {
+          $failed[] = sprintf('%s (%s)', $config_name, $e->getMessage());
+        }
+      }
+
+      $deleted = $this->configFactory->listAll($module . '.');
+      foreach ($deleted as $config_name) {
+        $this->configFactory->getEditable($config_name)->delete();
+      }
+
+      $extension->clear('module.' . $module)->save();
+      $this->updateHookRegistry->deleteInstalledVersion($module);
+      $post_update = $this->keyValueFactory->get('post_update');
+      $post_update->set('existing_updates', array_values(array_filter(
+        $post_update->get('existing_updates', []),
+        static fn (string $update): bool => !str_starts_with($update, $module . '_post_update_'),
+      )));
+    }
+    catch (\Throwable $e) {
+      $this->logger->error('Failed to remove missing module @module: @message', [
+        '@module' => $module,
+        '@message' => $e->getMessage(),
+      ]);
+      return sprintf('FAILED to remove %s: %s', $module, $e->getMessage());
+    }
+
+    $summary = [sprintf('Removed %s from the database.', $module)];
+    if ($resaved) {
+      $summary[] = 'Removed stale dependencies from: ' . implode(', ', $resaved) . '.';
+    }
+    if ($deleted) {
+      $summary[] = 'Deleted config: ' . implode(', ', $deleted) . '.';
+    }
+    if ($still_depends) {
+      $summary[] = 'Still depends on it, review manually: ' . implode(', ', $still_depends) . '.';
+    }
+    if ($failed) {
+      $summary[] = 'FAILED to update: ' . implode('; ', $failed) . '.';
+      $this->logger->warning('Failed to update config while removing @module: @failed', [
+        '@module' => $module,
+        '@failed' => implode('; ', $failed),
+      ]);
+    }
+    $summary[] = 'Run "drush config:export" to export the changes.';
+
+    return implode(' ', $summary);
   }
 
   /**
@@ -270,9 +393,229 @@ final class S360BaseParagraphsHelper {
     $active = $this->normalizeConfig($this->configFactory->get($name)->getRawData());
     $shipped = $this->normalizeConfig($this->readShippedConfig($name, $module));
 
+    return $this->formatDiff($active, $shipped);
+  }
+
+  /**
+   * Overwrites active config with the shipped version and clears it.
+   *
+   * @param string $name
+   *   The config name.
+   *
+   * @throws \RuntimeException
+   *   When the update is not pending or cannot be applied.
+   */
+  public function applyConfigUpdate(string $name): void {
+    $pending = $this->getPendingConfigUpdates()[$name] ?? NULL;
+    if (!$pending) {
+      throw new \RuntimeException(sprintf('No pending config update for %s.', $name));
+    }
+
+    $this->writeConfig($name, $this->readShippedConfig($name, $pending['module']));
+    $this->dismissConfigUpdate($name);
+  }
+
+  /**
+   * Splits the difference between active and shipped config into changes.
+   *
+   * Each change can be applied on its own. On form/view displays, a component
+   * whose widget/formatter is the same on both sides is split per property
+   * (weight, region, each setting); otherwise the whole component (content
+   * and hidden) is one change. Field groups and other third party settings
+   * are one change each. Other config is split by second-level key, e.g.
+   * settings.handler. Calculated dependencies of config entities are left out
+   * because they are recalculated on save.
+   *
+   * @param string $name
+   *   The config name.
+   *
+   * @return array<string, array{roots: array<int, string[]>, diff: string}>
+   *   Changes keyed by a readable label, with the config paths they replace
+   *   and a diff (- active, + shipped).
+   */
+  public function getConfigUpdateChanges(string $name): array {
+    $module = $this->getPendingConfigUpdates()[$name]['module'] ?? 's360_base_paragraphs';
+    $active = $this->normalizeConfig($this->configFactory->get($name)->getRawData());
+    $shipped = $this->normalizeConfig($this->readShippedConfig($name, $module));
+    $is_entity = (bool) $this->configManager->getEntityTypeIdByName($name);
+    $is_display = $this->isEntityDisplay($name);
+
+    $changes = [];
+    foreach ($this->getChangedPaths($active, $shipped) as $path) {
+      $component = $path[1] ?? NULL;
+      $same_plugin = $component !== NULL
+        && isset($active['content'][$component]['type'], $shipped['content'][$component]['type'])
+        && $active['content'][$component]['type'] === $shipped['content'][$component]['type'];
+
+      if ($is_display && $path[0] === 'content' && $same_plugin && isset($path[2])) {
+        // Same widget/formatter on both sides: each setting is its own change
+        // (e.g. weight vs. a single setting).
+        $depth = in_array($path[2], ['settings', 'third_party_settings'], TRUE) ? 4 : 3;
+        $root = array_slice($path, 0, $depth);
+        $label = $component . ': ' . implode('.', array_slice($root, 2));
+        $roots = [$root];
+      }
+      elseif ($is_display && in_array($path[0], ['content', 'hidden'], TRUE) && $component !== NULL) {
+        // Added, removed, hidden/shown or different plugin: the whole
+        // component is one change, since its settings depend on the plugin.
+        $label = $component;
+        $roots = [['content', $component], ['hidden', $component]];
+      }
+      else {
+        $depth = ($path[0] === 'third_party_settings') ? 3 : 2;
+        $root = array_slice($path, 0, $depth);
+        if ($is_entity && $root[0] === 'dependencies' && ($root[1] ?? NULL) !== 'enforced') {
+          continue;
+        }
+        $label = implode('.', $root);
+        $roots = [$root];
+      }
+      $changes[$label] ??= ['roots' => $roots];
+    }
+
+    foreach ($changes as &$change) {
+      $from = $to = [];
+      foreach ($change['roots'] as $root) {
+        $this->copyPath($active, $from, $root);
+        $this->copyPath($shipped, $to, $root);
+      }
+      $change['diff'] = $this->formatDiff($from, $to);
+    }
+
+    return $changes;
+  }
+
+  /**
+   * Applies selected changes from the shipped config and clears the update.
+   *
+   * Everything else in the active config, including local changes not
+   * selected, is kept.
+   *
+   * @param string $name
+   *   The config name.
+   * @param string[] $labels
+   *   Labels of changes to apply, as returned by getConfigUpdateChanges().
+   *
+   * @throws \RuntimeException
+   *   When the update is not pending or cannot be applied.
+   */
+  public function applyConfigUpdateChanges(string $name, array $labels): void {
+    $pending = $this->getPendingConfigUpdates()[$name] ?? NULL;
+    if (!$pending) {
+      throw new \RuntimeException(sprintf('No pending config update for %s.', $name));
+    }
+
+    $changes = $this->getConfigUpdateChanges($name);
+    $shipped = $this->readShippedConfig($name, $pending['module']);
+    $data = $this->configFactory->get($name)->getRawData();
+
+    foreach ($labels as $label) {
+      if (!isset($changes[$label])) {
+        throw new \RuntimeException(sprintf('Unknown change "%s" for %s.', $label, $name));
+      }
+      foreach ($changes[$label]['roots'] as $root) {
+        $this->copyPath($shipped, $data, $root);
+      }
+    }
+
+    $this->writeConfig($name, $data);
+    $this->dismissConfigUpdate($name);
+  }
+
+  /**
+   * Saves the active version of config items to a directory as YAML.
+   *
+   * The directory can be restored with
+   * `drush config:import --partial --source=DIRECTORY`.
+   *
+   * @param string[] $names
+   *   The config names.
+   * @param string $directory
+   *   The directory to write to; created if missing.
+   *
+   * @throws \RuntimeException
+   *   When a file cannot be written.
+   */
+  public function backupConfig(array $names, string $directory): void {
+    $storage = new FileStorage($directory);
+    foreach ($names as $name) {
+      $data = $this->configFactory->get($name)->getRawData();
+      if ($data && !$storage->write($name, $data)) {
+        throw new \RuntimeException(sprintf('Unable to write backup of %s to %s.', $name, $directory));
+      }
+    }
+  }
+
+  /**
+   * Gets paths of leaf values that differ between two config arrays.
+   *
+   * Lists (e.g. field group children) are compared as a whole.
+   *
+   * @param mixed $a
+   *   The first value.
+   * @param mixed $b
+   *   The second value.
+   * @param string[] $path
+   *   The path to the current values.
+   *
+   * @return array<int, string[]>
+   *   The differing paths.
+   */
+  private function getChangedPaths(mixed $a, mixed $b, array $path = []): array {
+    $is_map = static fn (mixed $value): bool => is_array($value) && $value !== [] && !array_is_list($value);
+    if (!$is_map($a) || !$is_map($b)) {
+      return $a === $b ? [] : [$path];
+    }
+
+    $paths = [];
+    foreach (array_unique([...array_keys($a), ...array_keys($b)]) as $key) {
+      $key = (string) $key;
+      $paths = [
+        ...$paths,
+        ...$this->getChangedPaths($a[$key] ?? NULL, $b[$key] ?? NULL, [...$path, $key]),
+      ];
+    }
+    return $paths;
+  }
+
+  /**
+   * Copies the value at a path from one array to another.
+   *
+   * If the path does not exist in the source, it is removed from the target.
+   *
+   * @param array $source
+   *   The array to copy from.
+   * @param array $target
+   *   The array to copy to.
+   * @param string[] $path
+   *   The path to copy.
+   */
+  private function copyPath(array $source, array &$target, array $path): void {
+    $exists = NULL;
+    $value = NestedArray::getValue($source, $path, $exists);
+    if ($exists) {
+      NestedArray::setValue($target, $path, $value, TRUE);
+    }
+    else {
+      NestedArray::unsetValue($target, $path);
+    }
+  }
+
+  /**
+   * Formats a line diff between two config arrays as YAML.
+   *
+   * @param array $from
+   *   The old config.
+   * @param array $to
+   *   The new config.
+   *
+   * @return string
+   *   The diff, with long unchanged runs collapsed.
+   */
+  private function formatDiff(array $from, array $to): string {
     $diff = new Diff(
-      explode("\n", Yaml::encode($active)),
-      explode("\n", Yaml::encode($shipped)),
+      $from ? explode("\n", rtrim(Yaml::encode($from))) : [],
+      $to ? explode("\n", rtrim(Yaml::encode($to))) : [],
     );
 
     $lines = [];
@@ -296,25 +639,6 @@ final class S360BaseParagraphsHelper {
     }
 
     return implode("\n", $lines);
-  }
-
-  /**
-   * Overwrites active config with the shipped version and clears it.
-   *
-   * @param string $name
-   *   The config name.
-   *
-   * @throws \RuntimeException
-   *   When the update is not pending or cannot be applied.
-   */
-  public function applyConfigUpdate(string $name): void {
-    $pending = $this->getPendingConfigUpdates()[$name] ?? NULL;
-    if (!$pending) {
-      throw new \RuntimeException(sprintf('No pending config update for %s.', $name));
-    }
-
-    $this->writeConfig($name, $this->readShippedConfig($name, $pending['module']));
-    $this->dismissConfigUpdate($name);
   }
 
   /**

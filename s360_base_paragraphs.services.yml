@@ -12,6 +12,8 @@ services:
       - '@state'
       - '@plugin.manager.field.widget'
       - '@plugin.manager.field.formatter'
+      - '@keyvalue'
+      - '@update.update_hook_registry'
   Drupal\s360_base_paragraphs\S360BaseParagraphsHelper: '@s360_base_paragraphs.helper'
 
   s360_base_paragraphs.paragraphs_icon_repair:
