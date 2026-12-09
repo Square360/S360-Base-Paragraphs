@@ -4,6 +4,13 @@ services:
     arguments:
       - '@current_route_match'
       - '@logger.channel.s360_base_paragraphs'
+  Drupal\s360_base_paragraphs\S360BaseParagraphsHelper: '@s360_base_paragraphs.helper'
+
+  s360_base_paragraphs.config_helper:
+    class: Drupal\s360_base_paragraphs\S360BaseParagraphsConfigHelper
+    arguments:
+      - '@s360_base_paragraphs.helper'
+      - '@logger.channel.s360_base_paragraphs'
       - '@config.factory'
       - '@config.manager'
       - '@entity_type.manager'
@@ -14,7 +21,7 @@ services:
       - '@plugin.manager.field.formatter'
       - '@keyvalue'
       - '@update.update_hook_registry'
-  Drupal\s360_base_paragraphs\S360BaseParagraphsHelper: '@s360_base_paragraphs.helper'
+  Drupal\s360_base_paragraphs\S360BaseParagraphsConfigHelper: '@s360_base_paragraphs.config_helper'
 
   s360_base_paragraphs.paragraphs_icon_repair:
     class: Drupal\s360_base_paragraphs\S360BaseParagraphsIconRepair

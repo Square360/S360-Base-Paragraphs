@@ -6,7 +6,7 @@
  *
  * To ship new config to existing sites, add the YAML file to config/install
  * or config/optional (so new installs get it), then add an update hook that
- * calls the helper service. Update hooks never overwrite existing config:
+ * calls the config helper service. Update hooks never overwrite config:
  *
  * - The first list is created if missing and otherwise left alone.
  * - The second list is for config the update wants to change, typically the
@@ -23,8 +23,8 @@
  *
  * @code
  * function s360_base_paragraphs_update_1100_#(): string {
- *   return \Drupal::service('s360_base_paragraphs.helper')->importConfig(review: [
- *     'core.entity_view_display.paragraph.image.default',
+ *   return \Drupal::service('s360_base_paragraphs.config_helper')->importConfig(review: [
+ *     'core.entity_view_display.paragraph.example.default',
  *   ]);
  * }
  * @endcode
@@ -34,14 +34,14 @@
  *
  * @code
  * function s360_base_paragraphs_update_1100_#(): string {
- *   return \Drupal::service('s360_base_paragraphs.helper')->importConfig(
+ *   return \Drupal::service('s360_base_paragraphs.config_helper')->importConfig(
  *     [
  *       'field.storage.paragraph.field_example',
- *       'field.field.paragraph.image.field_example',
+ *       'field.field.paragraph.example.field_example',
  *     ],
  *     [
- *       'core.entity_form_display.paragraph.image.default',
- *       'core.entity_view_display.paragraph.image.default',
+ *       'core.entity_form_display.paragraph.example.default',
+ *       'core.entity_view_display.paragraph.example.default',
  *     ],
  *   );
  * }
@@ -127,7 +127,7 @@ function s360_base_paragraphs_update_11002(): string {
     $messages[] = sprintf('FAILED to migrate %s settings to %s: %s.', $old, $new, $e->getMessage());
   }
 
-  $messages[] = \Drupal::service('s360_base_paragraphs.helper')->uninstallMissingModule($old);
+  $messages[] = \Drupal::service('s360_base_paragraphs.config_helper')->uninstallMissingModule($old);
 
   return implode(' ', $messages);
 }
@@ -136,7 +136,7 @@ function s360_base_paragraphs_update_11002(): string {
  * Add the aspect ratio field to the Image paragraph.
  */
 function s360_base_paragraphs_update_11003(): string {
-  return \Drupal::service('s360_base_paragraphs.helper')->importConfig(
+  return \Drupal::service('s360_base_paragraphs.config_helper')->importConfig(
     [
       'field.storage.paragraph.field_aspect_ratio',
       'field.field.paragraph.image.field_aspect_ratio',

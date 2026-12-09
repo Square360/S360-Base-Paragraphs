@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\s360_base_paragraphs\Drush\Commands;
 
-use Drupal\s360_base_paragraphs\S360BaseParagraphsHelper;
+use Drupal\s360_base_paragraphs\S360BaseParagraphsConfigHelper;
 use Drush\Attributes as CLI;
 use Drush\Commands\AutowireTrait;
 use Drush\Commands\DrushCommands;
@@ -22,11 +22,11 @@ final class S360BaseParagraphsConfigUpdateCommands extends DrushCommands {
   /**
    * Constructs a S360BaseParagraphsConfigUpdateCommands object.
    *
-   * @param \Drupal\s360_base_paragraphs\S360BaseParagraphsHelper $helper
-   *   The S360 Base Paragraphs helper service.
+   * @param \Drupal\s360_base_paragraphs\S360BaseParagraphsConfigHelper $configHelper
+   *   The S360 Base Paragraphs config helper service.
    */
   public function __construct(
-    private readonly S360BaseParagraphsHelper $helper,
+    private readonly S360BaseParagraphsConfigHelper $configHelper,
   ) {
     parent::__construct();
   }
@@ -61,8 +61,8 @@ final class S360BaseParagraphsConfigUpdateCommands extends DrushCommands {
   #[CLI\Usage(name: 'drush s360:config-updates --only=core.entity_form_display.paragraph.image.default', description: 'Review a single pending config update.')]
   public function configUpdates(array $options = ['only' => '', 'list' => FALSE, 'no-diff' => FALSE, 'backup-dir' => '']): int {
     $pending = array_filter(
-      $this->helper->getPendingConfigUpdates(),
-      fn (string $name): bool => $this->helper->isConfigUpdateNeeded($name),
+      $this->configHelper->getPendingConfigUpdates(),
+      fn (string $name): bool => $this->configHelper->isConfigUpdateNeeded($name),
       ARRAY_FILTER_USE_KEY,
     );
     $only = array_filter(array_map('trim', explode(',', (string) $options['only'])));
@@ -93,7 +93,7 @@ final class S360BaseParagraphsConfigUpdateCommands extends DrushCommands {
         try {
           $this->io()->newLine();
           $this->io()->writeln('<comment>Diff (- active, + shipped):</comment>');
-          $this->io()->writeln($this->helper->getConfigUpdateDiff($name), OutputInterface::OUTPUT_RAW);
+          $this->io()->writeln($this->configHelper->getConfigUpdateDiff($name), OutputInterface::OUTPUT_RAW);
         }
         catch (\Throwable $e) {
           $this->logger()->warning(dt('Unable to diff @name: @message', [
@@ -118,12 +118,12 @@ final class S360BaseParagraphsConfigUpdateCommands extends DrushCommands {
 
           case 'apply':
             $this->backup($name, $options);
-            $this->helper->applyConfigUpdate($name);
+            $this->configHelper->applyConfigUpdate($name);
             $this->logger()->success(dt('Updated @name.', ['@name' => $name]));
             break;
 
           case 'manual':
-            $this->helper->dismissConfigUpdate($name);
+            $this->configHelper->dismissConfigUpdate($name);
             $this->logger()->warning(dt('@name was not updated. You will need to: @instructions', [
               '@name' => $name,
               '@instructions' => $info['instructions'] !== '' ? $info['instructions'] : dt('apply the changes shown in the diff above manually.'),
@@ -163,9 +163,9 @@ final class S360BaseParagraphsConfigUpdateCommands extends DrushCommands {
    *   The command options.
    */
   private function mergeChanges(string $name, string $instructions, array $options): void {
-    $changes = $this->helper->getConfigUpdateChanges($name);
+    $changes = $this->configHelper->getConfigUpdateChanges($name);
     if (!$changes) {
-      $this->helper->dismissConfigUpdate($name);
+      $this->configHelper->dismissConfigUpdate($name);
       $this->logger()->notice(dt('@name has no changes left to apply.', ['@name' => $name]));
       return;
     }
@@ -190,7 +190,7 @@ final class S360BaseParagraphsConfigUpdateCommands extends DrushCommands {
     }
 
     $this->backup($name, $options);
-    $this->helper->applyConfigUpdateChanges($name, $selected);
+    $this->configHelper->applyConfigUpdateChanges($name, $selected);
     $this->logger()->success(dt('Updated @name: @changes.', [
       '@name' => $name,
       '@changes' => implode(', ', $selected),
@@ -218,7 +218,7 @@ final class S360BaseParagraphsConfigUpdateCommands extends DrushCommands {
       ? (string) $options['backup-dir']
       : Path::join(FsUtils::prepareBackupDir(), 's360-config-updates');
 
-    $this->helper->backupConfig([$name], $this->backupDir);
+    $this->configHelper->backupConfig([$name], $this->backupDir);
     $this->logger()->info(dt('Backed up @name to @dir.', ['@name' => $name, '@dir' => $this->backupDir]));
   }
 
