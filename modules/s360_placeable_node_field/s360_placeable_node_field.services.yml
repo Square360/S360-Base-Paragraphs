@@ -3,7 +3,7 @@ services:
     class: Drupal\s360_placeable_node_field\S360PlaceableNodeFieldHelper
     arguments:
       - '@cache.default'
-      - '@cache_tags.invalidator'
+      - '@entity_field.manager'
       - '@logger.channel.s360_placeable_node_field'
   Drupal\s360_placeable_node_field\S360PlaceableNodeFieldHelper: '@s360_placeable_node_field.helper'
 

@@ -5,7 +5,6 @@
  * Install, update and uninstall functions.
  */
 
-use Drupal\paragraphs\Entity\Paragraph;
 use Drupal\paragraphs\Entity\ParagraphsType;
 
 /**
@@ -20,14 +19,9 @@ function s360_placeable_node_field_uninstall() {
     ->accessCheck(FALSE)
     ->execute();
 
-  if (!empty($paragraph_ids)) {
-    $paragraphs = Paragraph::loadMultiple($paragraph_ids);
-
-    // Delete existing entities in batches to avoid memory issues.
-    $chunks = array_chunk($paragraphs, 50);
-    foreach ($chunks as $chunk) {
-      $paragraph_storage->delete($chunk);
-    }
+  // Load and delete in chunks to avoid memory issues.
+  foreach (array_chunk($paragraph_ids, 50) as $chunk) {
+    $paragraph_storage->delete($paragraph_storage->loadMultiple($chunk));
   }
 
   // Load the ParagraphsType configuration entity.
@@ -40,7 +34,4 @@ function s360_placeable_node_field_uninstall() {
 
     \Drupal::messenger()->addStatus(t('The Paragraph bundle "@bundle" has been deleted along with any content.', ['@bundle' => $paragraph_bundle]));
   }
-
-  // Clear caches related to this module.
-  \Drupal::service('cache_tags.invalidator')->invalidateTags(['s360_placeable_node_field']);
 }
